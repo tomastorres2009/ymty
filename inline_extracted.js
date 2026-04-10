@@ -1,4 +1,4 @@
-const TARGET_TIME_UTC = new Date('2024-01-01T00:00:00-05:00').getTime();
+const TARGET_TIME_UTC = new Date('2026-04-30T00:00:00-05:00').getTime();
     const INTRO_DURATION_MS = 32347;
 
     console.assert(INTRO_DURATION_MS > 0, 'intro duration should be positive');

@@ -2094,10 +2094,7 @@
       <div class="card">
         <div id="statusBadge" class="badge locked">🔒 Acceso bloqueado</div>
         <h1 id="title">Esta página estará disponible muy pronto</h1>
-        <p id="description">
-          Esta es la <strong>versión desbloqueada para prueba</strong>.
-          Entra abierta para revisar todo sin esperar la fecha, en horario de Colombia (America/Bogota).
-        </p>
+        <p id="description">Esta página se desbloqueará el <strong>30 de abril de 2026 a las 12:00 a. m.</strong> en horario de Colombia (America/Bogota).</p>
 
         <div class="countdown-shell">
           <div class="countdown-kicker">Cuenta regresiva</div>
@@ -2109,7 +2106,7 @@
             <div class="box"><span class="num" id="seconds">00</span><span class="label">Segundos</span></div>
           </div>
 
-          <div class="unlock-time-note">Versión de prueba: entra desbloqueada para revisar todo sin esperar la fecha.</div>
+          <div class="unlock-time-note">Se abrirá automáticamente en la fecha indicada.</div>
 
           <div class="countdown-ambience">
             <div class="countdown-ambience-copy">
@@ -2273,7 +2270,7 @@
   </div>
 
   <script>
-    const TARGET_TIME_UTC = new Date('2024-01-01T00:00:00-05:00').getTime();
+    const TARGET_TIME_UTC = new Date('2026-04-30T00:00:00-05:00').getTime();
     const INTRO_DURATION_MS = 32347;
 
     console.assert(INTRO_DURATION_MS > 0, 'intro duration should be positive');
@@ -2369,6 +2366,9 @@
     const speechScrollPauseUntil = new WeakMap();
     let lastFireworkSoundAt = 0;
     let fallbackAdvanceTimer = null;
+    const SPEECH_MAX_RETRIES = 1;
+    const SPEECH_RETRY_DELAY_MS = 180;
+    const SPEECH_START_TIMEOUT_MS = 1800;
 
     const postYSiChunks = [
       'Por si no alcanzo a darte este feliz cumpleaños en persona, quise entregártelo por aquí, de una manera que también hablara por mí y te hiciera sentir lo importante que eres para mi corazón.',
@@ -2381,12 +2381,14 @@
     const SONG_BASE_VOLUMES = {
       'feliz-cumple': 0.96,
       'te-amo-porque': 0.94,
-      'y-si': 0.56
+      'y-si': 0.56,
+      'after-y-si': 0.56
     };
     const SONG_DUCKED_VOLUMES = {
       'feliz-cumple': 0.78,
       'te-amo-porque': 0.76,
-      'y-si': 0.40
+      'y-si': 0.40,
+      'after-y-si': 0.40
     };
 
     function getSongBaseVolume(target = currentSongTarget) {
@@ -2402,7 +2404,8 @@
     const songMap = {
       'feliz-cumple': { src: 'cancion-feliz-cumple.m4a', label: 'Feliz cumpleaños mi niña' },
       'te-amo-porque': { src: 'cancion-te-amo-porque.m4a', label: 'Te amo porque' },
-      'y-si': { src: 'cancion-y-si.m4a', label: 'Y si' }
+      'y-si': { src: 'cancion-y-si.m4a', label: 'Y si' },
+      'after-y-si': { src: 'cancion-y-si.m4a', label: 'Tu detalle' }
     };
 
     const songPlayers = Object.fromEntries(Object.entries(songMap).map(([key, song]) => {
@@ -2550,25 +2553,91 @@
       syncFloatingControlOffsets();
     }
 
+
+    function getVisibleLetterTarget() {
+      if (!mainContent || !mainContent.classList.contains('show')) return null;
+      if (birthdayFinalOverlay && birthdayFinalOverlay.classList.contains('show')) return null;
+      if (afterYSiOverlay && afterYSiOverlay.classList.contains('show')) return 'after-y-si';
+      if (finalEntryOverlay && finalEntryOverlay.classList.contains('show')) return null;
+      const activePanel = document.querySelector('.letter-panel.active');
+      const panelTarget = activePanel && activePanel.dataset ? activePanel.dataset.panel : '';
+      return Object.prototype.hasOwnProperty.call(songMap, panelTarget) ? panelTarget : null;
+    }
+
+    function isIntroStageVisible() {
+      return Boolean(introOverlay && !introOverlay.classList.contains('hide') && !introEnded);
+    }
+
+    function isCountdownStageVisible() {
+      return Boolean(introEnded && !countdownFinished && !isUnlocked && !pendingFinalEntry && !(finalEntryOverlay && finalEntryOverlay.classList.contains('show')));
+    }
+
+    function enforceStageAudioIsolation(options = {}) {
+      const resetPosition = options.resetPosition !== false;
+      const visibleLetterTarget = getVisibleLetterTarget();
+      const allowIntro = isIntroStageVisible();
+      const allowCountdown = isCountdownStageVisible();
+
+      if (introSong && !allowIntro) {
+        introSong.pause();
+        if (resetPosition) {
+          try { introSong.currentTime = 0; } catch (error) {}
+        }
+      }
+
+      if (countdownAmbience && !allowCountdown) {
+        countdownAmbience.pause();
+        if (resetPosition) {
+          try { countdownAmbience.currentTime = COUNTDOWN_AUDIO_START_OFFSET; } catch (error) {}
+        }
+      }
+
+      Object.entries(songPlayers).forEach(([key, player]) => {
+        if (!player) return;
+        const shouldPlayHere = visibleLetterTarget === key;
+        if (!shouldPlayHere) {
+          player.pause();
+          if (resetPosition) {
+            try { player.currentTime = 0; } catch (error) {}
+          }
+          return;
+        }
+        player.volume = isVoiceSpeaking ? getSongDuckedVolume(key) : getSongBaseVolume(key);
+        currentSongTarget = key;
+        currentSongPlayer = player;
+      });
+
+      if (!visibleLetterTarget && unlockSong) {
+        unlockSong.pause();
+        if (resetPosition) {
+          try { unlockSong.currentTime = 0; } catch (error) {}
+        }
+      }
+
+      syncCountdownAmbienceState();
+      syncMusicState();
+    }
+
     function getExpectedAudioContext() {
       if (!pageAllowsAudioPlayback()) return null;
-      if (!introEnded && introSong) {
+      if (isIntroStageVisible() && introSong) {
         return {
           player: introSong,
           label: '▶ Sonido',
           note: 'Si el sonido del inicio no arrancó, toca aquí para activarlo.'
         };
       }
-      if (introEnded && !countdownFinished && countdownAmbience) {
+      if (isCountdownStageVisible() && countdownAmbience) {
         return {
           player: countdownAmbience,
           label: '▶ Sonido',
           note: 'Si el sonido de espera se detuvo, toca aquí para volver a activarlo.'
         };
       }
-      if (isUnlocked && !pendingFinalEntry) {
-        const labelName = (songMap[currentSongTarget] || songMap['feliz-cumple']).label;
-        const activePlayer = currentSongPlayer || songPlayers[currentSongTarget] || unlockSong;
+      const visibleLetterTarget = getVisibleLetterTarget();
+      if (visibleLetterTarget) {
+        const labelName = (songMap[visibleLetterTarget] || songMap['feliz-cumple']).label;
+        const activePlayer = songPlayers[visibleLetterTarget] || currentSongPlayer || unlockSong;
         return {
           player: activePlayer,
           label: '▶ Sonido',
@@ -2616,10 +2685,11 @@
     }
 
     function pauseAllPageAudioForInactivity() {
-      resumeIntroOnReturn = Boolean(introSong && !introEnded && !introSong.paused && !introSong.ended);
-      resumeCountdownOnReturn = Boolean(countdownAmbience && introEnded && !countdownFinished && !countdownAmbience.paused && !countdownAmbience.ended);
-      const activePlayer = currentSongPlayer || songPlayers[currentSongTarget] || unlockSong;
-      resumeUnlockSongOnReturn = Boolean(isUnlocked && activePlayer && !activePlayer.paused && !activePlayer.ended);
+      const visibleLetterTarget = getVisibleLetterTarget();
+      const visiblePlayer = visibleLetterTarget ? songPlayers[visibleLetterTarget] : null;
+      resumeIntroOnReturn = Boolean(isIntroStageVisible() && introSong && !introSong.paused && !introSong.ended);
+      resumeCountdownOnReturn = Boolean(isCountdownStageVisible() && countdownAmbience && !countdownAmbience.paused && !countdownAmbience.ended);
+      resumeUnlockSongOnReturn = Boolean(visiblePlayer && !visiblePlayer.paused && !visiblePlayer.ended);
 
       if (introSong && !introSong.paused) {
         introSong.pause();
@@ -2643,22 +2713,25 @@
     function resumePageAudioIfNeeded() {
       if (!pageAllowsAudioPlayback()) return;
 
-      if (resumeIntroOnReturn && !introEnded) {
+      if (resumeIntroOnReturn && isIntroStageVisible()) {
         resumeIntroOnReturn = false;
         tryPlayIntroSong();
         return;
       }
 
-      if (resumeCountdownOnReturn && introEnded && !countdownFinished) {
+      if (resumeCountdownOnReturn && isCountdownStageVisible()) {
         resumeCountdownOnReturn = false;
         tryPlayCountdownAmbience();
         return;
       }
 
-      if (resumeUnlockSongOnReturn && isUnlocked) {
+      if (resumeUnlockSongOnReturn && getVisibleLetterTarget()) {
         resumeUnlockSongOnReturn = false;
         tryPlayUnlockSong('auto');
+        return;
       }
+
+      enforceStageAudioIsolation({ resetPosition: false });
     }
 
     function handlePageAudioVisibility() {
@@ -2705,12 +2778,18 @@
       introOverlay.classList.add('hide');
       document.body.classList.remove('intro-lock');
       document.body.classList.add('ready');
-      tryPlayCountdownAmbience();
-      if (pendingFinalEntry) {
+
+      const shouldShowEntry = Boolean(countdownFinished || isUnlocked || pendingFinalEntry);
+      if (shouldShowEntry) {
+        showFinalEntryStep({ skipHistory: true });
         syncBrowserHistory('entry', introReplayMode ? 'replace' : 'push');
-      } else {
-        syncBrowserHistory('home', introReplayMode ? 'replace' : 'push');
+        introReplayMode = false;
+        return;
       }
+
+      enforceStageAudioIsolation();
+      tryPlayCountdownAmbience();
+      syncBrowserHistory('home', introReplayMode ? 'replace' : 'push');
       introReplayMode = false;
     }
 
@@ -3111,6 +3190,7 @@ function runSpeechScrollAnimator() {
       document.body.classList.remove('voice-speaking');
       stopVoiceMotion();
       updateVoiceUi();
+      enforceStageAudioIsolation();
     }
 
     function showBirthdayFinalMessage(options = {}) {
@@ -3124,6 +3204,7 @@ function runSpeechScrollAnimator() {
       wireDragScrollSurfaces();
       postYSiSequenceRunning = true;
       startFireworks();
+      enforceStageAudioIsolation();
       if (!options.skipHistory) {
         syncBrowserHistory('birthday-final');
       }
@@ -3152,7 +3233,16 @@ function runSpeechScrollAnimator() {
             updateVoiceUi();
           };
           window.speechSynthesis.cancel();
-          window.speechSynthesis.speak(finalUtterance);
+          speakUtteranceSafely(() => {
+            const retryUtterance = buildUtterance('Feliz cumpleaños mi niña', 0);
+            retryUtterance.rate = 1.28;
+            retryUtterance.pitch = 0.86;
+            wireUtteranceVoiceMotion(retryUtterance, 'birthday-final', speechSessionId, 1.05);
+            retryUtterance.onstart = finalUtterance.onstart;
+            retryUtterance.onend = finalUtterance.onend;
+            retryUtterance.onerror = finalUtterance.onerror;
+            return retryUtterance;
+          }, speechSessionId);
         } catch (error) {}
       }
     }
@@ -3176,6 +3266,8 @@ function runSpeechScrollAnimator() {
       isVoiceSpeaking = false;
       document.body.classList.remove('voice-speaking');
       updateVoiceUi();
+      enforceStageAudioIsolation();
+      tryPlayUnlockSong('auto');
       if (!options.skipHistory) {
         syncBrowserHistory('after-y-si');
       }
@@ -3195,6 +3287,8 @@ function showPostYSiSequence(options = {}) {
   afterYSiOverlay.classList.add('show');
   afterYSiOverlay.setAttribute('aria-hidden', 'false');
   resetSpeechScroll('after-y-si');
+  enforceStageAudioIsolation({ resetPosition: false });
+  tryPlayUnlockSong('auto');
 
   const combinedPostText = postYSiChunks.join(' ');
   const combinedDuration = estimateSpeechDuration(combinedPostText);
@@ -3243,34 +3337,37 @@ function showPostYSiSequence(options = {}) {
       const chunkChars = Math.max(1, chunkText.length);
       const startRatio = consumedChars / totalChars;
       const endRatio = Math.min(1, (consumedChars + chunkChars) / totalChars);
-      const utterance = buildUtterance(chunkText, index);
-      wireUtteranceVoiceMotion(utterance, 'after-y-si', sessionId, index === 0 ? 0.9 : 1.02, {
-        text: chunkText,
-        startRatio,
-        endRatio
-      });
-      utterance.onstart = () => {
-        if (sessionId !== speechSessionId) return;
-        isVoiceSpeaking = true;
-        document.body.classList.add('voice-speaking');
-        startVoiceMotion('after-y-si');
-        syncSpeechScroll('after-y-si', startRatio);
-        updateVoiceUi();
+      const createUtterance = () => {
+        const utterance = buildUtterance(chunkText, index);
+        wireUtteranceVoiceMotion(utterance, 'after-y-si', sessionId, index === 0 ? 0.9 : 1.02, {
+          text: chunkText,
+          startRatio,
+          endRatio
+        });
+        utterance.onstart = () => {
+          if (sessionId !== speechSessionId) return;
+          isVoiceSpeaking = true;
+          document.body.classList.add('voice-speaking');
+          startVoiceMotion('after-y-si');
+          syncSpeechScroll('after-y-si', startRatio);
+          updateVoiceUi();
+        };
+        utterance.onend = () => {
+          if (sessionId !== speechSessionId) return;
+          syncSpeechScroll('after-y-si', endRatio);
+          setTimeout(() => speakStandalone(index + 1, consumedChars + chunkChars), 85);
+        };
+        utterance.onerror = () => {
+          if (sessionId !== speechSessionId) return;
+          isVoiceSpeaking = false;
+          document.body.classList.remove('voice-speaking');
+          stopVoiceMotion();
+          updateVoiceUi();
+          revealRescueButton();
+        };
+        return utterance;
       };
-      utterance.onend = () => {
-        if (sessionId !== speechSessionId) return;
-        syncSpeechScroll('after-y-si', endRatio);
-        setTimeout(() => speakStandalone(index + 1, consumedChars + chunkChars), 85);
-      };
-      utterance.onerror = () => {
-        if (sessionId !== speechSessionId) return;
-        isVoiceSpeaking = false;
-        document.body.classList.remove('voice-speaking');
-        stopVoiceMotion();
-        updateVoiceUi();
-        revealRescueButton();
-      };
-      window.speechSynthesis.speak(utterance);
+      speakUtteranceSafely(createUtterance, sessionId);
     };
 
     setTimeout(() => {
@@ -3480,6 +3577,81 @@ function buildUtterance(text, index) {
   return utterance;
 }
 
+function speakUtteranceSafely(factory, sessionId, retryCount = 0) {
+  if (!speechSupported || !speechEnabled || sessionId !== speechSessionId) return false;
+  const utterance = typeof factory === 'function' ? factory() : factory;
+  if (!utterance) return false;
+
+  let started = false;
+  let settled = false;
+  let watchdog = null;
+  const originalStart = utterance.onstart;
+  const originalEnd = utterance.onend;
+  const originalError = utterance.onerror;
+
+  const clearWatchdog = () => {
+    if (watchdog) {
+      clearTimeout(watchdog);
+      watchdog = null;
+    }
+  };
+
+  const retryOrFail = (errorEvent) => {
+    if (settled) return;
+    settled = true;
+    clearWatchdog();
+    try { window.speechSynthesis.cancel(); } catch (error) {}
+    if (retryCount < SPEECH_MAX_RETRIES && sessionId === speechSessionId && speechEnabled) {
+      setTimeout(() => {
+        if (sessionId !== speechSessionId || !speechEnabled) return;
+        speakUtteranceSafely(factory, sessionId, retryCount + 1);
+      }, SPEECH_RETRY_DELAY_MS);
+      return;
+    }
+    if (typeof originalError === 'function') {
+      originalError(errorEvent);
+    }
+  };
+
+  utterance.onstart = (event) => {
+    if (settled) return;
+    started = true;
+    clearWatchdog();
+    if (typeof originalStart === 'function') {
+      originalStart(event);
+    }
+  };
+
+  utterance.onend = (event) => {
+    if (settled) return;
+    settled = true;
+    clearWatchdog();
+    if (typeof originalEnd === 'function') {
+      originalEnd(event);
+    }
+  };
+
+  utterance.onerror = (event) => {
+    retryOrFail(event);
+  };
+
+  watchdog = setTimeout(() => {
+    if (settled || started || sessionId !== speechSessionId) return;
+    retryOrFail(new Error('speech_start_timeout'));
+  }, SPEECH_START_TIMEOUT_MS);
+
+  try {
+    if (window.speechSynthesis.paused) {
+      window.speechSynthesis.resume();
+    }
+    window.speechSynthesis.speak(utterance);
+    return true;
+  } catch (error) {
+    retryOrFail(error);
+    return false;
+  }
+}
+
     function speakLetterChunks(chunks, target, sessionId, index = 0, consumedChars = 0, totalChars = null) {
       if (!speechSupported || !speechEnabled || sessionId !== speechSessionId) return;
       const safeTotalChars = totalChars || Math.max(1, chunks.join(' ').length);
@@ -3501,45 +3673,48 @@ function buildUtterance(text, index) {
       const chunkChars = Math.max(1, chunkText.length);
       const startRatio = consumedChars / safeTotalChars;
       const endRatio = Math.min(1, (consumedChars + chunkChars) / safeTotalChars);
-      const utterance = buildUtterance(chunkText, index);
-      wireUtteranceVoiceMotion(utterance, target, sessionId, index === 0 ? 0.88 : 1, {
-        text: chunkText,
-        startRatio,
-        endRatio
-      });
-      utterance.onstart = () => {
-        if (sessionId !== speechSessionId) return;
-        isVoiceSpeaking = true;
-        activeSpeechTarget = resolvedTarget;
-        document.body.classList.add('voice-speaking');
-        startVoiceMotion(target);
-        syncSpeechScroll(target, startRatio);
-        duckActiveSongForSpeech();
-        updateVoiceUi();
+      const createUtterance = () => {
+        const utterance = buildUtterance(chunkText, index);
+        wireUtteranceVoiceMotion(utterance, target, sessionId, index === 0 ? 0.88 : 1, {
+          text: chunkText,
+          startRatio,
+          endRatio
+        });
+        utterance.onstart = () => {
+          if (sessionId !== speechSessionId) return;
+          isVoiceSpeaking = true;
+          activeSpeechTarget = resolvedTarget;
+          document.body.classList.add('voice-speaking');
+          startVoiceMotion(target);
+          syncSpeechScroll(target, startRatio);
+          duckActiveSongForSpeech();
+          updateVoiceUi();
+        };
+        utterance.onend = () => {
+          if (sessionId !== speechSessionId) return;
+          syncSpeechScroll(target, endRatio);
+          setTimeout(() => speakLetterChunks(chunks, target, sessionId, index + 1, consumedChars + chunkChars, safeTotalChars), index === 0 ? 180 : 110);
+        };
+        utterance.onerror = () => {
+          if (sessionId !== speechSessionId) return;
+          isVoiceSpeaking = false;
+          activeSpeechTarget = '';
+          document.body.classList.remove('voice-speaking');
+          stopVoiceMotion();
+          restoreSongAfterSpeech();
+          if (target === 'y-si') {
+            revealOpenAfterYSiButton();
+          }
+          if (voiceStatus) {
+            voiceStatus.textContent = '';
+          }
+          if (voicePill) {
+            voicePill.textContent = 'Lectura detenida';
+          }
+        };
+        return utterance;
       };
-      utterance.onend = () => {
-        if (sessionId !== speechSessionId) return;
-        syncSpeechScroll(target, endRatio);
-        setTimeout(() => speakLetterChunks(chunks, target, sessionId, index + 1, consumedChars + chunkChars, safeTotalChars), index === 0 ? 180 : 110);
-      };
-      utterance.onerror = () => {
-        if (sessionId !== speechSessionId) return;
-        isVoiceSpeaking = false;
-        activeSpeechTarget = '';
-        document.body.classList.remove('voice-speaking');
-        stopVoiceMotion();
-        restoreSongAfterSpeech();
-        if (target === 'y-si') {
-          revealOpenAfterYSiButton();
-        }
-        if (voiceStatus) {
-          voiceStatus.textContent = '';
-        }
-        if (voicePill) {
-          voicePill.textContent = 'Lectura detenida';
-        }
-      };
-      window.speechSynthesis.speak(utterance);
+      speakUtteranceSafely(createUtterance, sessionId);
     }
 
     
@@ -3559,7 +3734,7 @@ function startLetterSpeech(target = currentSongTarget, reason = 'auto') {
   stopLetterSpeech(false);
   speechSessionId += 1;
   const sessionId = speechSessionId;
-  activeSpeechTarget = target;
+  activeSpeechTarget = resolvedTarget;
   document.body.classList.add('voice-speaking');
   duckActiveSongForSpeech();
   isVoiceSpeaking = true;
@@ -3598,6 +3773,13 @@ function startLetterSpeech(target = currentSongTarget, reason = 'auto') {
     }
 
     async function tryPlayUnlockSong(reason = 'manual') {
+      const visibleLetterTarget = getVisibleLetterTarget();
+      if (!visibleLetterTarget) {
+        enforceStageAudioIsolation({ resetPosition: false });
+        return false;
+      }
+      currentSongTarget = visibleLetterTarget;
+      currentSongPlayer = songPlayers[visibleLetterTarget] || currentSongPlayer || unlockSong;
       const activePlayer = currentSongPlayer || songPlayers[currentSongTarget] || unlockSong;
       if (!activePlayer || !pageAllowsAudioPlayback()) return false;
       unlockMusicWrap.classList.add('show');
@@ -3883,11 +4065,24 @@ function startLetterSpeech(target = currentSongTarget, reason = 'auto') {
       if (!introOverlay.classList.contains('hide') && event.target && !event.target.closest('.final-entry-card')) {
         userInteracted = true;
         endIntro();
+        enforceStageAudioIsolation({ resetPosition: false });
       }
     });
 
-    Object.values(songPlayers).forEach((player) => {
-      player.addEventListener('play', syncMusicState);
+    Object.entries(songPlayers).forEach(([key, player]) => {
+      player.addEventListener('play', () => {
+        const visibleLetterTarget = getVisibleLetterTarget();
+        if (visibleLetterTarget !== key) {
+          player.pause();
+          try { player.currentTime = 0; } catch (error) {}
+          syncMusicState();
+          return;
+        }
+        currentSongTarget = key;
+        currentSongPlayer = player;
+        enforceStageAudioIsolation({ resetPosition: false });
+        syncMusicState();
+      });
       player.addEventListener('pause', syncMusicState);
       player.addEventListener('ended', () => {
         syncMusicState();
@@ -3924,7 +4119,29 @@ function startLetterSpeech(target = currentSongTarget, reason = 'auto') {
       notificationShown = true;
     }
 
-    
+    function stopLetterStagePlayback(resetPosition = true) {
+      clearFallbackAdvanceTimer();
+      hideOpenAfterYSiButton();
+      hideAfterYSiNextButton();
+      restoreSongAfterSpeech();
+      stopLetterSpeech(false);
+      Object.values(songPlayers).forEach((player) => {
+        if (!player) return;
+        player.pause();
+        if (resetPosition) {
+          try { player.currentTime = 0; } catch (error) {}
+        }
+      });
+      if (unlockSong) {
+        unlockSong.pause();
+        if (resetPosition) {
+          try { unlockSong.currentTime = 0; } catch (error) {}
+        }
+      }
+      syncMusicState();
+      updateMusicStatus('');
+      updateReadButtonLabel();
+    }
 
     function enablePreviewAccess() {
       if (previewAccess || countdownFinished) return;
@@ -3968,6 +4185,7 @@ function startLetterSpeech(target = currentSongTarget, reason = 'auto') {
 
     function showRoseIntroHistoryStep(options = {}) {
       hideAllEndOverlays();
+      stopLetterStagePlayback(true);
       finalEntryOverlay.classList.remove('show');
       finalEntryOverlay.setAttribute('aria-hidden', 'true');
       unlockSpace.classList.remove('show');
@@ -3988,13 +4206,19 @@ function startLetterSpeech(target = currentSongTarget, reason = 'auto') {
       document.body.classList.add('intro-lock');
       document.body.classList.remove('ready');
       startIntroReplaySequence(!!options.fromHistory);
+      enforceStageAudioIsolation();
       if (!options.skipHistory) {
         syncBrowserHistory('rose-intro');
       }
     }
 
     function showPostIntroHomeStep(options = {}) {
+      if (countdownFinished || isUnlocked || pendingFinalEntry) {
+        showFinalEntryStep({ skipHistory: !!options.skipHistory });
+        return;
+      }
       hideAllEndOverlays();
+      stopLetterStagePlayback(true);
       clearIntroReplayTimer();
       introEnded = true;
       introReplayMode = false;
@@ -4012,6 +4236,7 @@ function startLetterSpeech(target = currentSongTarget, reason = 'auto') {
       mainContent.classList.remove('show');
       updateReadButtonLabel();
       pendingFinalEntry = false;
+      enforceStageAudioIsolation();
       if (!options.skipHistory) {
         syncBrowserHistory('home');
       }
@@ -4019,6 +4244,8 @@ function startLetterSpeech(target = currentSongTarget, reason = 'auto') {
 
     function showFinalEntryStep(options = {}) {
       hideAllEndOverlays();
+      stopLetterStagePlayback(true);
+      stopCountdownAmbience();
       clearIntroReplayTimer();
       introEnded = true;
       introReplayMode = false;
@@ -4038,6 +4265,7 @@ function startLetterSpeech(target = currentSongTarget, reason = 'auto') {
       updateReadButtonLabel();
       notice.textContent = '✨ Ya puedes entrar.';
       notice.classList.add('show');
+      enforceStageAudioIsolation();
       syncAudioRescueButton();
       if (introEnded && !options.skipHistory) {
         syncBrowserHistory('entry');
@@ -4047,6 +4275,7 @@ function startLetterSpeech(target = currentSongTarget, reason = 'auto') {
     function completeUnlockFlow(fromButton = false, options = {}) {
       pendingFinalEntry = false;
       clearIntroReplayTimer();
+      stopCountdownAmbience();
       introEnded = true;
       introReplayMode = false;
       if (introSong) {
@@ -4063,6 +4292,7 @@ function startLetterSpeech(target = currentSongTarget, reason = 'auto') {
       mainContent.classList.add('show');
       updateReadButtonLabel();
       showLetterPanel(currentSongTarget || 'feliz-cumple', { skipHistory: !!options.skipHistory });
+      enforceStageAudioIsolation({ resetPosition: false });
       updateMusicStatus('');
       if (fromButton) {
         userInteracted = true;
@@ -4271,6 +4501,7 @@ function startLetterSpeech(target = currentSongTarget, reason = 'auto') {
       if (afterYSiOverlay.classList.contains('show')) return 'after-y-si';
       if (finalEntryOverlay.classList.contains('show')) return 'entry';
       if (mainContent.classList.contains('show')) return `letter:${currentSongTarget || 'feliz-cumple'}`;
+      if (countdownFinished || isUnlocked || pendingFinalEntry) return 'entry';
       return 'home';
     }
 
@@ -4307,6 +4538,7 @@ function startLetterSpeech(target = currentSongTarget, reason = 'auto') {
         stopLetterSpeech(false);
       }
       setSongForTarget(target, false);
+      enforceStageAudioIsolation({ resetPosition: false });
 
       const activePlayer = currentSongPlayer || songPlayers[currentSongTarget] || unlockSong;
       if (countdownFinished && (changedTarget || !activePlayer || activePlayer.paused || activePlayer.ended)) {
